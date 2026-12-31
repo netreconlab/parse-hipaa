@@ -49,18 +49,31 @@ input and prints `version=<version>` and `latest=<true|false>`.
   older-line patch (`8.6.124` after `9.12.0`) does not move `latest` back. A
   rerun gives the same answer.
 - `release.yml` job `docker` reads tags with `git ls-remote --tags --refs
-  origin` (works with the shallow checkout), runs the script, and exports
-  `version` and `latest` as job outputs. One metadata step and one build step
-  replace the duplicated pairs:
+  origin` (works with the shallow checkout) and runs the script to validate
+  the version. One metadata step and one build step replace the duplicated
+  pairs, and push only the version tag:
 
   ```yaml
   tags: type=raw,value=${{ steps.version.outputs.version }}
-  flavor: latest=${{ steps.version.outputs.latest }}
+  flavor: latest=false
   labels: org.opencontainers.image.version=${{ steps.version.outputs.version }}
   ```
 
+- After the build, step `Tag latest` reads the tags again and runs the script
+  again. Only if it still prints `latest=true` does it point `latest` at the
+  version with `docker buildx imagetools create --tag <image>:latest
+  <image>:<version>`, which copies the pushed manifest list. The job exports
+  `version` and this second `latest` as outputs. Deciding after the build
+  closes a race: each version has its own concurrency group, so a run for
+  `9.12.0` can finish after a run for `9.13.0` started. Deciding at the start,
+  both runs would answer `true`, and whichever push ended last would own
+  `latest`. Deciding at the end, the `9.12.0` run sees tag `9.13.0` and leaves
+  `latest` alone. The newer run's tag exists before that run starts, and its
+  build takes minutes, so its `latest` push lands after any older run's.
 - Job `singularity` takes `TAG` from `needs.docker.outputs.version` and pushes
-  `:latest` only when `needs.docker.outputs.latest == 'true'`.
+  `:latest` only when `needs.docker.outputs.latest == 'true'`. That answer
+  comes from after the Docker build, so the same ordering holds for
+  `ghcr.io`.
 - `env.LATEST` is deleted.
 - The version reaches shell only through `env:`, never through `${{ }}` in a
   `run:` script.
@@ -166,6 +179,13 @@ The manual path stays: create a release (or push a tag) `X.Y.Z` on `main`.
 - A person and the scheduler releasing the same version at once: the
   version-keyed concurrency groups serialize them, and the second
   `gh release create` fails with "already exists".
+- Two versions released at once (a backport and a new release): the run for
+  the lower version checks the tags again after its build and does not take
+  `latest` (section 1). Known gap for #150: an automated release builds
+  before its tag exists and `publish` waits for approval. While it waits, a
+  manual release of a lower version does not see the new version and can
+  take `latest`. #150 must close this before it merges, by having `publish`
+  run the same `Tag latest` check after it creates the tag.
 
 ## Impact
 
