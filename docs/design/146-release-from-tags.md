@@ -146,8 +146,11 @@ The manual path stays: create a release (or push a tag) `X.Y.Z` on `main`.
 2. A release fails when `parseplatform/parse-server:<version>` does not
    exist. No fallback.
 3. Automation follows only stable versions above the newest parse-hipaa tag.
-4. A parse-hipaa-only fix is shipped by rerunning the release for the current
-   version, which overwrites `X.Y.Z` on Docker Hub.
+4. A parse-hipaa-only fix is shipped by pointing tag `X.Y.Z` at the fixed
+   commit (delete the tag and push it again), which starts a new release run
+   and overwrites `X.Y.Z` on Docker Hub. Re-running an old run rebuilds the
+   commit the tag pointed to then; it picks up only a newer base image and npm
+   dependencies, not commits to this repository.
 5. Automated releases use `gh release create --generate-notes` and link the
    parse-server release notes.
 6. `latest-dashboard` stays out of scope.
