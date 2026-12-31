@@ -1,0 +1,68 @@
+name: Relay discussions
+
+# Relay takes requests and approvals on issues and pull requests, not in
+# Discussions: the action it runs through does not handle discussion
+# comments, and the issue is where a plan and its approval are recorded.
+# When someone writes /relay in a discussion, this replies there and points
+# to the issue. It starts no Claude run and forwards nothing.
+on:
+  discussion_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  point-to-issue:
+    # A person (never a bot, so Relay's own replies cannot loop) from the
+    # organization or a collaborator, whose comment has a line starting /relay.
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+      (startsWith(github.event.comment.body, '/relay') || contains(github.event.comment.body, format('{0}/relay', fromJSON('"\n"'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Token for this repository
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELAY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELAY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-discussions: write
+          permission-issues: read
+
+      # Text from the discussion is passed in the environment and only read by
+      # grep; nothing from it is run or put back into the reply except a link
+      # this step builds from a number.
+      - name: Reply with a link to the issue
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          DISCUSSION_BODY: ${{ github.event.discussion.body }}
+          DISCUSSION_ID: ${{ github.event.discussion.node_id }}
+          COMMENT_ID: ${{ github.event.comment.node_id }}
+          PARENT_ID: ${{ github.event.comment.parent_id }}
+        run: |
+          set -euo pipefail
+          # The issue this discussion is about: a link to an issue or pull
+          # request in this repository, else the first #number in the post.
+          number=$(printf '%s' "$DISCUSSION_BODY" | grep -oE "github\.com/$REPO/(issues|pull)/[0-9]+" | head -1 | grep -oE '[0-9]+$' || true)
+          [ -n "$number" ] || number=$(printf '%s' "$DISCUSSION_BODY" | grep -oE '(^|[^&A-Za-z0-9])#[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
+          where="the issue this discussion is about"
+          if [ -n "$number" ] && link=$(gh api "repos/$REPO/issues/$number" --jq .html_url 2>/dev/null); then
+            [[ "$link" =~ ^https://github\.com/[A-Za-z0-9._/-]+/(issues|pull)/[0-9]+$ ]] && where="$link"
+          fi
+          body="Relay doesn't take requests in discussions, so nothing ran. Please post your \`/relay\` comment on $where. Plans and their approvals are recorded on the issue; this discussion is for talking the design through."
+          # Reply in the comment's thread. A reply to a reply goes on its parent.
+          reply_to="$COMMENT_ID"
+          if [ -n "${PARENT_ID:-}" ] && [ "$PARENT_ID" != "null" ]; then
+            reply_to=$(gh api "graphql" -f query='query($id:ID!){node(id:$id){... on DiscussionComment{replyTo{id}}}}' -f id="$COMMENT_ID" --jq '.data.node.replyTo.id // empty' 2>/dev/null || true)
+            [ -n "$reply_to" ] || reply_to="$COMMENT_ID"
+          fi
+          gh api graphql \
+            -f query='mutation($d:ID!,$r:ID!,$b:String!){addDiscussionComment(input:{discussionId:$d,replyToId:$r,body:$b}){comment{url}}}' \
+            -f d="$DISCUSSION_ID" -f r="$reply_to" -f b="$body" --jq '.data.addDiscussionComment.comment.url'

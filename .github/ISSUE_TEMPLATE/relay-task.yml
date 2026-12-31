@@ -1,0 +1,66 @@
+name: Task for Relay
+description: A task a maintainer can hand to Relay in one of its roles.
+title: "<type>: <short description>"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A maintainer assigns this to Relay by adding the `relay-task` label or commenting `/relay`.
+        Relay posts a plan first (a design doc for coding tasks) and waits for `/relay approved`.
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role
+      description: Which Relay role should take this.
+      options:
+        - engineer
+        - phd-student
+        - postdoc
+        - statistician
+        - paper-reviewer
+        - grant-reviewer
+        - grant-writer
+        - teaching-assistant
+        - professor
+        - lab-manager
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of task
+      options:
+        - Coding (feature, fix, refactor, tests)
+        - Documentation
+        - Research (literature, analysis, drafting)
+        - Review (paper or proposal draft)
+        - Course content
+        - Investigation (no changes)
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What and why
+      description: The problem or need, and who it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: How we will know it is done. Observable behavior, not implementation.
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints and out of scope
+      description: Compatibility promises, files or APIs not to touch, things deliberately left for later.
+  - type: textarea
+    id: context
+    attributes:
+      label: Pointers
+      description: Relevant files, issues, PRs, or docs.

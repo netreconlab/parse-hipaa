@@ -1,0 +1,219 @@
+name: Relay
+
+# Thin caller. Assign work to Relay: write `/relay <task>` in an issue or PR
+# comment, or add the `relay-task` label to an issue. Name a role with
+# `/relay as <role>: <task>`; without one, Relay works as the engineer. Only people with write
+# access can start a run. Pull requests from forks are not touched here;
+# comment `/relay review` on one to have it reviewed.
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+  issues:
+    types: [opened, labeled]
+
+jobs:
+  # Decides, with the default read-only token and before any Relay
+  # credential exists, whether this request may start a run.
+  gate:
+    # Relay's own comments mention `/relay` ("reply /relay approved") and,
+    # being posted by an app, start this workflow. Requests from bots stop
+    # here.
+    if: |
+      github.event.sender.type != 'Bot' && (
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '/relay')) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '/relay')) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '/relay')) ||
+      (github.event_name == 'issues' && github.event.action == 'opened' && (contains(github.event.issue.body, '/relay') || contains(github.event.issue.title, '/relay'))) ||
+      (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == 'relay-task'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      allowed: ${{ steps.check.outputs.allowed }}
+    steps:
+      - name: Check the requester and the target
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null || github.event.pull_request != null }}
+          EVENT_NAME: ${{ github.event_name }}
+          BODY: ${{ github.event.comment.body || github.event.review.body }}
+        run: |
+          allowed=true
+
+          # A pull request comment that starts with the command
+          # `/relay review` asks for the full review, which the Relay Review
+          # workflow runs with the same test. `/relay reviewer ...` is not
+          # that command and continues here. The Relay Review workflow
+          # listens only to plain pull request comments, so the same command
+          # in a review's summary or an inline review comment starts nothing
+          # in either workflow: it is never run as a task.
+          if [ "$IS_PR" = "true" ] && [ "$EVENT_NAME" != "issues" ]; then
+            # Whole word: the command is followed by the end of the line or by
+            # anything that is not a letter or digit, so a space, a period, a
+            # hyphen, or an underscore all count, on purpose. Everything
+            # after it is the maintainer's note and is never run as a task.
+            # The same test is in relay-review.yml. Change both together, or a
+            # comment could be handled by both workflows or by neither.
+            FIRST_LINE=$(printf '%s' "$BODY" | head -n 1 | tr -d '\r' | tr '[:upper:]' '[:lower:]')
+            if [[ "$FIRST_LINE" =~ ^/relay\ review([^a-z0-9]|$) ]]; then
+              if [ "$EVENT_NAME" = "issue_comment" ]; then
+                echo "::notice::This is a review request; the Relay Review workflow handles it."
+              else
+                echo "::notice::'/relay review' works only in a plain pull request comment, not in a review or an inline review comment. Nothing was started."
+              fi
+              echo "allowed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          # The requester needs write access to this repository. The lookup
+          # needs only metadata read, which the default token has.
+          PERMISSION=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission 2>/dev/null || echo unknown)
+          case "$PERMISSION" in
+            admin|maintain|write) ;;
+            unknown) allowed=false
+               echo "::warning::Relay ignored this request: could not look up $ACTOR's permission." ;;
+            *) allowed=false
+               echo "::notice::Relay ignored this request: $ACTOR has '$PERMISSION' access, and write access is required." ;;
+          esac
+
+          # Tasks never run on pull requests from forks.
+          if [ "$allowed" = "true" ] && [ "$IS_PR" = "true" ]; then
+            HEAD_REPO=$(gh api "repos/$REPO/pulls/$NUMBER" --jq '.head.repo.full_name // ""' 2>/dev/null || echo "")
+            if [ "$HEAD_REPO" != "$REPO" ]; then
+              allowed=false
+              echo "::notice::Relay ignored this request: the pull request comes from a fork. Comment '/relay review' for a review; tasks do not run on fork pull requests."
+            fi
+          fi
+
+          echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
+
+  relay:
+    needs: gate
+    if: needs.gate.outputs.allowed == 'true'
+    # One task at a time per issue or pull request; a running task is never
+    # cancelled. This sits on the job, not the workflow, so only requests
+    # that passed the gate join the queue. At workflow level every comment
+    # on the thread, from anyone, would join it and could push out a
+    # maintainer's waiting request.
+    concurrency:
+      group: relay-task-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      # claude-code-action reads CI status and job logs on a pull request
+      # with the job's own token, not Relay Owl's. Read-only.
+      actions: read
+    env:
+      RELAY_REPO: ${{ github.repository_owner }}/${{ vars.RELAY_REPO_NAME || 'relay' }}
+
+    steps:
+      - name: Token for the Relay repository
+        id: relay-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELAY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELAY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.RELAY_REPO_NAME || 'relay' }}
+          permission-contents: read
+
+      - name: Token for this repository
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELAY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELAY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          # Exactly what tasks use. The app must have each of these granted,
+          # or this step fails and names the missing one.
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-discussions: write
+          permission-actions: read
+          # gh pr checks reads check runs and commit statuses, including
+          # checks from services outside GitHub Actions. Read-only. The app
+          # must have both permissions, or this step fails.
+          permission-checks: read
+          permission-statuses: read
+          permission-organization-projects: write
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Fetch Relay
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.RELAY_REPO }}
+          ref: ${{ vars.RELAY_REF || '' }}
+          token: ${{ steps.relay-token.outputs.token }}
+          path: .relay
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Relay's files are moved out of the workspace so they can never be
+      # committed to this repository.
+      - name: Prepare task
+        id: pre
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REPO: ${{ github.repository }}
+          RELAY_PROJECT_NUMBER: ${{ vars.RELAY_PROJECT_NUMBER }}
+          RELAY_DISCUSSION_CATEGORY: ${{ vars.RELAY_DISCUSSION_CATEGORY }}
+          RELAY_TASK_MODEL: ${{ vars.RELAY_TASK_MODEL }}
+          RELAY_TASK_EFFORT: ${{ vars.RELAY_TASK_EFFORT }}
+          RELAY_TASK_MAX_TURNS: ${{ vars.RELAY_TASK_MAX_TURNS }}
+          RELAY_PROFESSORS: ${{ vars.RELAY_PROFESSORS }}
+          # This workflow has the document steps below.
+          RELAY_DOCUMENTS: "true"
+        run: |
+          RELAY_HOME="$RUNNER_TEMP/relay"
+          echo "RELAY_HOME=$RELAY_HOME" >> "$GITHUB_ENV"
+          export RELAY_HOME
+          rm -rf "$RELAY_HOME" && mv .relay "$RELAY_HOME"
+          bash "$RELAY_HOME/scripts/task.sh"
+
+      # Only when the request asks a research role for a Word, PDF, slide,
+      # or spreadsheet file. The script fetches Anthropic's document skills
+      # at the commit the Relay repository names, and installs the tools they
+      # use. Files Relay writes to relay-output/ are attached to this run.
+      - name: Set up document tools
+        if: steps.pre.outputs.documents == 'true'
+        run: bash "$RELAY_HOME/scripts/documents.sh"
+
+      - name: Run Relay
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ steps.app-token.outputs.token }}
+          trigger_phrase: "/relay"
+          label_trigger: "relay-task"
+          claude_args: ${{ steps.pre.outputs.claude_args }}
+
+      - name: Attach documents to the run
+        if: always() && steps.pre.outputs.documents == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: relay-documents-${{ github.run_id }}
+          path: relay-output/
+          if-no-files-found: ignore
+          retention-days: 30
+
