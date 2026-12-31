@@ -7,7 +7,7 @@ It serves REST and GraphQL to Parse SDK clients, including ParseCareKit apps. Gr
 The README says compliance is not promised, and lists steps the deployer must still do (encryption in transit and at rest, among others).
 
 - **Language:** JavaScript (Node.js, CommonJS), plus shell scripts
-- **Node.js version:** not pinned here; it comes from `parseplatform/parse-server:latest`
+- **Node.js version:** not pinned here; it comes from the `parseplatform/parse-server` base image
 - **Server:** parse-server on Express (`parse/index.js`)
 - **Persistence:** PostgreSQL or MongoDB; uploaded files go to the local filesystem, S3, or GridFS
 - **Dependencies:** installed with `npm install` inside the Dockerfiles; there is no `package.json` or lock file
@@ -51,11 +51,12 @@ The README says compliance is not promised, and lists steps the deployer must st
 
 - **Images:**
   - Docker Hub `netreconlab/parse-hipaa`; Singularity images on `ghcr.io`
-  - Base image: `parseplatform/parse-server:latest`
+  - Base image: `parseplatform/parse-server`, `latest` by default and the release version for release builds
   - Architectures: `linux/amd64`, `linux/arm64/v8`
   - `build.yml` and `build-dashboard.yml` publish `main` and `main-dashboard` on pushes to `main` and on a daily schedule
   - `release.yml` and `release-dashboard.yml` publish version tags and `-dashboard` tags when a `*.*.*` or `*.*.*-*` git tag is pushed
-  - `latest` is applied only when the git tag equals `LATEST` in `release.yml`
+  - `latest` is applied when the git tag is the highest stable `X.Y.Z` tag; `.github/scripts/release-version.sh` decides, and prereleases are never `latest`
+  - Release images build from `parseplatform/parse-server:<tag>` (build argument `PARSE_SERVER_VERSION`); the release fails if that image does not exist
 - **Targets:**
   - Docker Compose or Singularity Compose (local or self-hosted)
   - Heroku (`heroku.yml`, `app.json`)
@@ -102,7 +103,8 @@ docker-compose -f docker-compose.no.hipaa.yml up
 - Running compose does not build the local Dockerfiles.
 - CI builds `parse/Dockerfile` and `parse/Dockerfile.dashboard` with context `parse/`.
 - TODO: what command should be used to build an image locally?
-- **Test framework:** none found. The CI workflows build images and run no tests.
+- **Test framework:** none found. The CI workflows build images and run no tests, except:
+  - `.github/scripts/release-version.test.sh` (plain `bash`) tests the release tag logic; `release.yml` runs it before building
 - `parse/docker-compose.test.yml` defines a `sut` service from `netreconlab/parse-sut`. No workflow runs it.
 - The `test*` jobs in `parse/cloud/` are Parse Cloud jobs, not an automated test suite.
 - TODO: how should a change be verified before it is called done?
@@ -156,8 +158,8 @@ Pull request titles follow
   - TODO: should these be aligned? As written, `index.js` leaves both options off for these setups.
 - `parse/docker-compose.test.yml` also uses `PARSE_SERVER_MASTER_KEY` and `PARSE_USING_PARSECAREKIT`, which `index.js` does not read.
 - `app.json` allows the primary and maintenance keys from `0.0.0.0/0`. TODO: is this intended for Heroku?
-- Version tags do not pin parse-server: both main Dockerfiles build from `parseplatform/parse-server:latest`.
-- A new release that should be `latest` needs `LATEST` updated in `release.yml`.
+- Only release builds pin parse-server. `main`, `main-dashboard`, nightly, and local builds use `parseplatform/parse-server:latest`, the default of `PARSE_SERVER_VERSION` in both main Dockerfiles.
+- Every release version must also be a `parseplatform/parse-server` image tag. A parse-hipaa-only fix is shipped by rerunning the release for the current version, which overwrites its image tags.
 - `parse/Dockerfile.heroku` and `Dockerrun.aws.json` use the published `main-dashboard` image, not local code.
 - `.ebignore` leaves `parse/` and `scripts/` out of the Elastic Beanstalk bundle.
 - There are two `wait-for-postgres.sh` files: `scripts/` (mounted by compose) and `parse/scripts/` (built into images).

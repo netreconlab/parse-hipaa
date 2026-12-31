@@ -1,7 +1,11 @@
+# parse-server version to build on. Release workflows set it to the release
+# version; everything else uses latest.
+ARG PARSE_SERVER_VERSION=latest
+
 ############################################################
 # Build stage
 ############################################################
-FROM parseplatform/parse-server:latest AS build
+FROM parseplatform/parse-server:${PARSE_SERVER_VERSION} AS build
 
 # Setup directories
 COPY ./scripts/ ./scripts/
@@ -19,7 +23,7 @@ RUN apk --no-cache add git \
 ############################################################
 # Release stage
 ############################################################
-FROM parseplatform/parse-server:latest AS release
+FROM parseplatform/parse-server:${PARSE_SERVER_VERSION} AS release
 
 # Start parse-hipaa setup as root
 USER root
